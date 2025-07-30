@@ -2,6 +2,7 @@ import express from "express";
 import http from "http";
 import { Server } from "socket.io";
 import { registerSocketEvents } from "./sockets/signaling";
+import path from "path";
 
 const app = express();
 const server = http.createServer(app);
@@ -18,6 +19,7 @@ app.use(express.json());
 
 // Routes
 app.use("/api", require("./routes").default);
+app.use("/hls", express.static(path.join(__dirname, "public", "hls")));
 
 // Socker
 io.on("connection", (socket) => {

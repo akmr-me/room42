@@ -4,25 +4,35 @@ import {
   createRouter,
   createWebRtcTransport,
 } from "../services/mediasoupHandler";
+import { createPlainConsumer } from "../streaming/mediasoupFFmpeg";
+import startFFmpeg from "../services/ffmpeg-stream";
 
 const DEFAULT_ROOM = "default";
 const rooms = new Map(); // roomId -> roomState
+let port = 5006;
 
 function getOrCreateRoom(roomId: string) {
   if (!rooms.has(roomId)) {
     rooms.set(roomId, {
       router: null,
-      peers: new Map(), // socketId -> peer
+      peers: new Map(),
     });
   }
   return rooms.get(roomId);
 }
 export function registerSocketEvents(io: Server, socket: Socket) {
-  console.log(`Socket connected: ${socket.id}`);
+  console.log(
+    `⚡ Connected: ${socket.id} from ${socket.handshake.headers["user-agent"]}`
+  );
 
   // Handle disconnection
   socket.on("disconnect", () => {
-    const user = User.removeUser(socket.id);
+    const room = rooms.get(DEFAULT_ROOM);
+    const user = room?.peers?.get(socket.id);
+    if (room) {
+      room.peers.delete(socket.id);
+    }
+
     if (user) {
       console.log(`Socket disconnected: ${socket.id} (${user.role})`);
     } else {
@@ -92,6 +102,7 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       const { transportId, kind, rtpParameters, roomId, peerId } = data;
       // console.log("produce", data, rooms);
       // Validate peer and transport exist
+      const room = rooms.get(roomId);
       const peer = rooms.get(roomId).peers.get(peerId);
       if (!peer) return callback({ error: "Peer not found" });
 
@@ -102,11 +113,32 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       }
 
       // Create producer on transport
-      const producer = await transport.produce({ kind, rtpParameters });
+      const producer = await transport.produce({
+        kind,
+        rtpParameters,
+        trace: ["rtp", "keyframe", "pli"],
+      });
+      console.log(`🎥 Producer created for ${kind} - ID: ${producer.id}`);
+      // @ts-ignore
+      producer.on("trace", (trace) => {
+        console.log("📶 Producer trace", trace);
+      });
 
       // Save the producer to this peer
       peer.producers = peer.producers || {};
       peer.producers[kind] = producer;
+
+      if (kind === "video") {
+        startFFmpeg(port);
+        const { consumer } = await createPlainConsumer(
+          room.router,
+          producer,
+          port
+        );
+        console.log(consumer);
+        console.log("🔁 Forwarding video to FFmpeg via port" + port);
+        port += 2;
+      }
 
       socket.to(`${DEFAULT_ROOM}`).emit("new-producer", {
         producerId: producer.id,
@@ -117,9 +149,6 @@ export function registerSocketEvents(io: Server, socket: Socket) {
 
       // ✅ Return the producer ID to client
       callback({ id: producer.id });
-
-      // (Optional) Notify other peers a new producer is available
-      // socket.broadcast.to(roomId).emit("new-producer", { producerId: producer.id, kind });
 
       console.log(`✅ Producer created [${kind}]: ${producer.id}`);
     } catch (error) {
