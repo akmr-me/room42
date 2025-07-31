@@ -1,5 +1,95 @@
 "use client";
 import React, { useState, useEffect, useRef } from "react";
+// components/HLSVideoPlayer.tsx
+// import React, { useRef, useEffect } from "react";
+import Hls from "hls.js";
+
+interface HLSVideoPlayerProps {
+  streamUrl: string; // The URL to your .m3u8 playlist (e.g., /hls/5008/stream.m3u8)
+  peerId: string; // To uniquely identify the stream/player
+}
+
+const HLSVideoPlayer: React.FC<HLSVideoPlayerProps> = ({
+  streamUrl,
+  peerId,
+}) => {
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const videoElement = videoRef.current;
+    if (!videoElement) return;
+
+    // Check if HLS is supported
+    if (Hls.isSupported()) {
+      const hls = new Hls();
+      hls.loadSource(streamUrl);
+      hls.attachMedia(videoElement);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        console.log(`HLS stream loaded for peer ${peerId}: ${streamUrl}`);
+        videoElement.play().catch((error) => {
+          console.error(`Error playing HLS stream for peer ${peerId}:`, error);
+        });
+      });
+
+      // Handle HLS errors
+      hls.on(Hls.Events.ERROR, (event, data) => {
+        console.error(
+          `HLS.js error for peer ${peerId}: ${event} - ${data.details}`,
+          data
+        );
+        if (data.fatal) {
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              console.error("Fatal network error, trying to recover...");
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              console.error("Fatal media error, trying to recover...");
+              hls.recoverMediaError();
+              break;
+            default:
+              hls.destroy();
+              break;
+          }
+        }
+      });
+
+      return () => {
+        if (hls) {
+          hls.destroy();
+        }
+      };
+    } else if (videoElement.canPlayType("application/vnd.apple.mpegurl")) {
+      // Native HLS support (Safari)
+      videoElement.src = streamUrl;
+      console.log(`Native HLS stream loaded for peer ${peerId}: ${streamUrl}`);
+      videoElement.play().catch((error) => {
+        console.error(
+          `Error playing native HLS stream for peer ${peerId}:`,
+          error
+        );
+      });
+    } else {
+      console.error(`HLS is not supported in this browser for peer ${peerId}.`);
+    }
+  }, [streamUrl, peerId]); // Re-run effect if streamUrl or peerId changes
+
+  return (
+    <div>
+      <h3>Live Stream for Peer: {peerId}</h3>
+      <video
+        ref={videoRef}
+        controls // Show video controls (play, pause, volume)
+        autoPlay // Attempt to autoplay
+        muted // Mute by default to allow autoplay in most browsers
+        playsInline // Important for mobile devices
+        style={{ width: "100%", maxWidth: "640px", backgroundColor: "black" }}
+      />
+    </div>
+  );
+};
+
+// export default HLSVideoPlayer;
 
 export default function WatchPage() {
   const [isPlaying, setIsPlaying] = useState(false);
@@ -164,6 +254,10 @@ export default function WatchPage() {
           </div>
         </div>
       </div>
+      <HLSVideoPlayer
+        streamUrl="http://localhost:8000/hls/5014/stream.m3u8"
+        peerId="xyz"
+      />
 
       <div className="flex flex-col lg:flex-row flex-1">
         {/* Video Player */}

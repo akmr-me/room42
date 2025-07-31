@@ -4,15 +4,26 @@ import { Router, RouterOptions, Worker } from "mediasoup/node/lib/types";
 let worker: Worker | null = null;
 
 const mediaCodec: RouterOptions["mediaCodecs"] = [
-  { kind: "audio", mimeType: "audio/opus", clockRate: 48000, channels: 2 },
+  {
+    kind: "audio",
+    mimeType: "audio/opus",
+    clockRate: 48000,
+    channels: 2,
+  },
   {
     kind: "video",
     mimeType: "video/VP8",
     clockRate: 90000,
+    parameters: {},
+  },
+  {
+    kind: "video",
+    mimeType: "video/H264",
+    clockRate: 90000,
     parameters: {
-      "level-asymmetry-allowed": 1,
       "packetization-mode": 1,
       "profile-level-id": "42e01f",
+      "level-asymmetry-allowed": 1,
     },
   },
 ];
@@ -35,23 +46,36 @@ async function createRouter() {
 }
 
 async function createWebRtcTransport(router: Router) {
-  const transport = await router.createWebRtcTransport({
-    listenIps: [{ ip: "127.0.0.1", announcedIp: "127.0.0.1" }],
-    // listenIps: [{ ip: "0.0.0.0", announcedIp: "0.0.0.0" }],
-    enableUdp: true,
-    enableTcp: true,
-    preferUdp: true,
-  });
+  try {
+    const transport = await router.createWebRtcTransport({
+      listenIps: [{ ip: "127.0.0.1", announcedIp: "127.0.0.1" }],
+      enableUdp: true,
+      enableTcp: true,
+      preferUdp: true,
+      initialAvailableOutgoingBitrate: 1000000,
+    });
 
-  return {
-    transport: transport,
-    transportOptions: {
-      id: transport.id,
-      iceParameters: transport.iceParameters,
-      iceCandidates: transport.iceCandidates,
-      dtlsParameters: transport.dtlsParameters,
-    },
-  };
+    transport.on("dtlsstatechange", (dtlsState) => {
+      console.log("DTLS state changed:", dtlsState);
+    });
+
+    transport.on("icestatechange", (iceState) => {
+      console.log("ICE state changed:", iceState);
+    });
+
+    return {
+      transport: transport,
+      transportOptions: {
+        id: transport.id,
+        iceParameters: transport.iceParameters,
+        iceCandidates: transport.iceCandidates,
+        dtlsParameters: transport.dtlsParameters,
+      },
+    };
+  } catch (error) {
+    console.error("Error creating WebRTC transport:", error);
+    throw error;
+  }
 }
 
 export { createWebRtcTransport, createRouter };

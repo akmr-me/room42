@@ -5,11 +5,16 @@ import {
   createWebRtcTransport,
 } from "../services/mediasoupHandler";
 import { createPlainConsumer } from "../streaming/mediasoupFFmpeg";
-import startFFmpeg from "../services/ffmpeg-stream";
+import {
+  activeProcesses,
+  startFFmpegForPeer,
+  stopFFmpeg,
+} from "../services/ffmpeg-stream";
 
 const DEFAULT_ROOM = "default";
 const rooms = new Map(); // roomId -> roomState
 let port = 5006;
+import net from "net";
 
 function getOrCreateRoom(roomId: string) {
   if (!rooms.has(roomId)) {
@@ -20,23 +25,80 @@ function getOrCreateRoom(roomId: string) {
   }
   return rooms.get(roomId);
 }
+async function destroyPeer(peer: any) {
+  try {
+    // Stop FFmpeg if it's running
+    if (peer.ffmpegProcess) {
+      peer.ffmpegProcess.kill("SIGINT");
+      peer.ffmpegProcess = null;
+    }
+
+    // Close MediaSoup transports
+    if (peer.videoTransport && !peer.videoTransport.closed) {
+      await peer.videoTransport.close();
+    }
+    if (peer.audioTransport && !peer.audioTransport.closed) {
+      await peer.audioTransport.close();
+    }
+
+    // Clean up activeProcesses map
+    if (peer.videoPort && activeProcesses.has(peer.videoPort)) {
+      activeProcesses.delete(peer.videoPort);
+    }
+
+    console.log(`🧹 Cleaned up peer with videoPort: ${peer.videoPort}`);
+  } catch (err) {
+    console.error("Error cleaning up peer:", err);
+  }
+}
+
 export function registerSocketEvents(io: Server, socket: Socket) {
   console.log(
     `⚡ Connected: ${socket.id} from ${socket.handshake.headers["user-agent"]}`
   );
 
   // Handle disconnection
-  socket.on("disconnect", () => {
+  socket.on("disconnect", async () => {
     const room = rooms.get(DEFAULT_ROOM);
-    const user = room?.peers?.get(socket.id);
-    if (room) {
-      room.peers.delete(socket.id);
-    }
+    const peer = room?.peers?.get(socket.id);
 
-    if (user) {
-      console.log(`Socket disconnected: ${socket.id} (${user.role})`);
-    } else {
-      console.log(`Unknown socket disconnected: ${socket.id}`);
+    if (peer) {
+      await destroyPeer(peer);
+      // Cleanup streaming resources for both video and audio
+      ["Video", "Audio"].forEach((kind) => {
+        const consumer = peer[`plain${kind}Consumer`];
+        const transport = peer[`plain${kind}Transport`];
+
+        if (consumer) consumer.close();
+        if (transport) transport.close();
+      });
+
+      if (peer.ffmpegProcess) {
+        peer.ffmpegProcess.kill("SIGINT");
+      }
+      if (peer.streamingPort) {
+        stopFFmpeg(peer.streamingPort);
+      }
+
+      // Cleanup producers and consumers
+      if (peer.producers) {
+        Object.values(peer.producers).forEach((producer: any) => {
+          if (producer && typeof producer.close === "function") {
+            producer.close();
+          }
+        });
+      }
+
+      if (peer.consumers) {
+        peer.consumers.forEach((consumer: any) => {
+          if (consumer && typeof consumer.close === "function") {
+            consumer.close();
+          }
+        });
+      }
+
+      room.peers.delete(socket.id);
+      console.log(`Socket disconnected and cleaned up: ${socket.id}`);
     }
   });
 
@@ -98,16 +160,13 @@ export function registerSocketEvents(io: Server, socket: Socket) {
 
   socket.on("produce", async (data, callback) => {
     try {
-      // Peer id is socket id
       const { transportId, kind, rtpParameters, roomId, peerId } = data;
-      // console.log("produce", data, rooms);
-      // Validate peer and transport exist
+
       const room = rooms.get(roomId);
       const peer = rooms.get(roomId).peers.get(peerId);
       if (!peer) return callback({ error: "Peer not found" });
 
       const transport = peer.sendTransport;
-
       if (!transport || transport.id !== transportId) {
         return callback({ error: "Invalid send transport" });
       }
@@ -118,26 +177,68 @@ export function registerSocketEvents(io: Server, socket: Socket) {
         rtpParameters,
         trace: ["rtp", "keyframe", "pli"],
       });
+
       console.log(`🎥 Producer created for ${kind} - ID: ${producer.id}`);
-      // @ts-ignore
-      producer.on("trace", (trace) => {
-        console.log("📶 Producer trace", trace);
-      });
 
       // Save the producer to this peer
       peer.producers = peer.producers || {};
       peer.producers[kind] = producer;
 
-      if (kind === "video") {
-        startFFmpeg(port);
-        const { consumer } = await createPlainConsumer(
-          room.router,
-          producer,
-          port
-        );
-        console.log(consumer);
-        console.log("🔁 Forwarding video to FFmpeg via port" + port);
-        port += 2;
+      // Handle streaming setup
+      if (kind === "video" || kind === "audio") {
+        try {
+          console.log(`Setting up streaming for ${kind} producer`);
+
+          // Assign ports properly
+          const streamingPort = port;
+          console.log(`Assigning port ${streamingPort} for ${kind}`);
+
+          // Create plain consumer
+          const { consumer, transport: plainTransport } =
+            await createPlainConsumer(room.router, producer, streamingPort);
+
+          console.log(
+            `🔁 Created plain consumer for ${kind} on port ${streamingPort}`
+          );
+
+          // Store references with the actual port used
+          if (kind === "video") {
+            peer.videoConsumer = consumer;
+            peer.videoTransport = plainTransport;
+            peer.videoPort = streamingPort;
+          } else if (kind === "audio") {
+            peer.audioConsumer = consumer;
+            peer.audioTransport = plainTransport;
+            peer.audioPort = streamingPort;
+          }
+
+          port += 2; // Increment by 2 for RTP/RTCP pair
+
+          // Start FFmpeg when we have video (and optionally audio)
+          if (kind === "video") {
+            setTimeout(async () => {
+              await startFFmpegForPeer(peer);
+            }, 5000);
+          } else if (kind === "audio" && peer.videoPort) {
+            // If audio comes after video, restart FFmpeg with both streams
+            setTimeout(async () => {
+              console.log(
+                "Audio producer added, restarting FFmpeg with both streams"
+              );
+              // Stop existing FFmpeg if running
+              if (peer.ffmpegProcess) {
+                console.log("Killing existing FFmpeg process");
+                peer.ffmpegProcess.kill("SIGINT");
+                activeProcesses.delete(peer.videoPort);
+                // Wait for process to fully stop
+                await new Promise((resolve) => setTimeout(resolve, 1000));
+              }
+              await startFFmpegForPeer(peer);
+            }, 5000);
+          }
+        } catch (error) {
+          console.error(`Error setting up ${kind} streaming:`, error);
+        }
       }
 
       socket.to(`${DEFAULT_ROOM}`).emit("new-producer", {
@@ -145,19 +246,14 @@ export function registerSocketEvents(io: Server, socket: Socket) {
         socketId: socket.id,
         kind,
       });
-      socket.emit("stream", { peerId, producerId: producer.id, kind });
 
-      // ✅ Return the producer ID to client
       callback({ id: producer.id });
-
       console.log(`✅ Producer created [${kind}]: ${producer.id}`);
     } catch (error) {
       console.error("❌ Failed to produce:", error);
-      if (error instanceof Error) {
-        callback({ error: error.message });
-      } else {
-        callback({ error: String(error) });
-      }
+      callback({
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   });
 
