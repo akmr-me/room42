@@ -255,7 +255,7 @@ export default function WatchPage() {
         </div>
       </div>
       <HLSVideoPlayer
-        streamUrl="http://localhost:8000/hls/5014/stream.m3u8"
+        streamUrl="http://localhost:8000/hls/combination/stream.m3u8"
         peerId="xyz"
       />
 
