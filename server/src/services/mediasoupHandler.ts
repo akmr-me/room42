@@ -1,9 +1,14 @@
 import { createWorker as mediasoupCreateWorker } from "mediasoup";
-import { Router, RouterOptions, Worker } from "mediasoup/node/lib/types";
+import {
+  Router,
+  RouterOptions,
+  RtpCodecCapability,
+  Worker,
+} from "mediasoup/node/lib/types";
 
 let worker: Worker | null = null;
 
-const mediaCodec: RouterOptions["mediaCodecs"] = [
+const mediaCodec: RtpCodecCapability[] = [
   {
     kind: "audio",
     mimeType: "audio/opus",
@@ -14,7 +19,9 @@ const mediaCodec: RouterOptions["mediaCodecs"] = [
     kind: "video",
     mimeType: "video/VP8",
     clockRate: 90000,
-    parameters: {},
+    parameters: {
+      "x-google-start-bitrate": 1000,
+    },
   },
   {
     kind: "video",
@@ -22,14 +29,19 @@ const mediaCodec: RouterOptions["mediaCodecs"] = [
     clockRate: 90000,
     parameters: {
       "packetization-mode": 1,
-      "profile-level-id": "42e01f",
+      "profile-level-id": "4d0032",
       "level-asymmetry-allowed": 1,
     },
   },
 ];
 
 async function createWorker() {
-  worker = await mediasoupCreateWorker();
+  worker = await mediasoupCreateWorker({
+    logLevel: "warn",
+    logTags: ["info", "ice", "dtls", "rtp", "srtp", "rtcp"],
+    rtcMinPort: 40000,
+    rtcMaxPort: 49999,
+  });
   worker.on("died", () => {
     console.log("mediasoup worker died, exiting in 2 seconds...");
     setTimeout(process.exit, 2000, 1);
@@ -48,7 +60,7 @@ async function createRouter() {
 async function createWebRtcTransport(router: Router) {
   try {
     const transport = await router.createWebRtcTransport({
-      listenIps: [{ ip: "127.0.0.1", announcedIp: "127.0.0.1" }],
+      listenIps: [{ ip: "0.0.0.0", announcedIp: "127.0.0.1" }],
       enableUdp: true,
       enableTcp: true,
       preferUdp: true,

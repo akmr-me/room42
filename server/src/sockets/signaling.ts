@@ -223,6 +223,8 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       const producer = await transport.produce({
         kind,
         rtpParameters,
+        appData: { userId: "userId" },
+        keyFrameRequestDelay: 1000,
       });
 
       console.log(`🎥 Producer created for ${kind} - ID: ${producer.id}`);
@@ -230,64 +232,6 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       // Save the producer
       peer.producers = peer.producers || {};
       peer.producers[kind] = producer;
-
-      // Setup streaming for video/audio with improved error handling
-      if (kind === "video" || kind === "audio") {
-        try {
-          console.log(`Setting up streaming for ${kind} producer`);
-
-          const streamingPort = getNextPort(roomId);
-          console.log(`Assigning port ${streamingPort} for ${kind}`);
-
-          // Create plain consumer with retry logic
-          let retryCount = 0;
-          let success = false;
-
-          // while (retryCount < 3 && !success) {
-          //   try {
-          //     const {
-          //       consumer,
-          //       transport: plainTransport,
-          //       actualPort,
-          //     } = await createPlainConsumer(
-          //       room.router,
-          //       producer,
-          //       streamingPort + retryCount * 2
-          //     );
-
-          //     console.log(
-          //       `🔁 Created plain consumer for ${kind} on port ${
-          //         actualPort || streamingPort
-          //       }`
-          //     );
-
-          //     // Store references
-          //     if (kind === "video") {
-          //       peer.videoConsumer = consumer;
-          //       peer.videoTransport = plainTransport;
-          //       peer.videoPort = actualPort || streamingPort;
-          //     } else if (kind === "audio") {
-          //       peer.audioConsumer = consumer;
-          //       peer.audioTransport = plainTransport;
-          //       peer.audioPort = actualPort || streamingPort;
-          //     }
-
-          //     success = true;
-          //   } catch (error) {
-          //     retryCount++;
-          //     console.error(
-          //       `Attempt ${retryCount} failed for ${kind} streaming:`,
-          //       error
-          //     );
-          //     if (retryCount >= 3) throw error;
-          //     await new Promise((resolve) => setTimeout(resolve, 1000));
-          //   }
-          // }
-        } catch (error) {
-          console.error(`Error setting up ${kind} streaming:`, error);
-          // Don't fail the produce operation, just log the error
-        }
-      }
 
       // Notify other peers
       socket.to(roomId).emit("new-producer", {
@@ -300,7 +244,7 @@ export function registerSocketEvents(io: Server, socket: Socket) {
 
       // Improved streaming setup with better timing
       const totalPeers = room.peers.size;
-      if (totalPeers >= 2) {
+      if (totalPeers == 2) {
         // Clear any existing timeout
         if (room.streamingTimeout) {
           clearTimeout(room.streamingTimeout);
@@ -310,7 +254,7 @@ export function registerSocketEvents(io: Server, socket: Socket) {
         room.streamingTimeout = setTimeout(async () => {
           const validPeers = [...room.peers.values()];
 
-          if (validPeers.length >= 2) {
+          if (validPeers.length == 2) {
             console.log("valid", validPeers);
             const transports = await setupHLSTransports(room.router);
             const producers = {
@@ -342,7 +286,7 @@ export function registerSocketEvents(io: Server, socket: Socket) {
               `Not enough valid peers (${validPeers.length}) for streaming`
             );
           }
-        }, 5000); // Reduced timeout for faster startup
+        }, 1000); // Reduced timeout for faster startup
       }
 
       console.log(`✅ Producer created [${kind}]: ${producer.id}`);

@@ -21,7 +21,15 @@ const HLSVideoPlayer: React.FC<HLSVideoPlayerProps> = ({
 
     // Check if HLS is supported
     if (Hls.isSupported()) {
-      const hls = new Hls();
+      const hls = new Hls({
+        enableWorker: true,
+        // lowLatencyMode: true, // 👈 Try enabling this
+        // // liveSyncDuration: 1.0, // Target to stay ~1s behind live edge
+        // // liveMaxLatencyDuration: 1.5, // Max tolerated latency
+        // maxBufferLength: 2, // Reduce buffer to stay closer to live
+        // maxLiveSyncPlaybackRate: 1.5, // Allows speeding up if player is behind
+      });
+      // const hls = new Hls();
       hls.loadSource(streamUrl);
       hls.attachMedia(videoElement);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {

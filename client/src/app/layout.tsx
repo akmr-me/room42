@@ -29,9 +29,11 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
-        <SocketProvider>
-          <PeerProvider>{children}</PeerProvider>
-        </SocketProvider>
+        {/* <SocketProvider> */}
+        {/* <PeerProvider> */}
+        {children}
+        {/* </PeerProvider> */}
+        {/* </SocketProvider> */}
       </body>
     </html>
   );
