@@ -1,4 +1,3 @@
-// mediasoupFFmpeg.ts - Fixed version
 import { Router, Transport, Producer } from "mediasoup/node/lib/types";
 
 export async function createPlainConsumer(

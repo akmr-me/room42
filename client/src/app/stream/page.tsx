@@ -14,6 +14,7 @@ export default function Page() {
     sendTransport,
     device,
     cleanup: cleanupPeer,
+    roomId,
   } = usePeer();
   console.log("device", device);
   console.log("recvTransport", recvTransport);
@@ -572,6 +573,8 @@ export default function Page() {
     cleanup();
   };
 
+  const handleGoLive = () => {};
+
   return (
     <div className="min-h-screen bg-gray-900 text-white">
       {/* Header */}
@@ -753,10 +756,15 @@ export default function Page() {
             </button>
           )}
 
-          {/* Settings */}
-          <button className="p-3 rounded-full bg-gray-700 hover:bg-gray-600 text-white transition-colors">
-            ⚙️
-          </button>
+          {/* Go Live */}
+          {hasMediaPermissions && isConnected && (
+            <button
+              onClick={handleGoLive}
+              className="px-4 py-3 bg-gray-600 hover:bg-gray-700 rounded-full text-white font-medium transition-colors cursor-pointer"
+            >
+              📺 Go Live
+            </button>
+          )}
         </div>
       </div>
     </div>

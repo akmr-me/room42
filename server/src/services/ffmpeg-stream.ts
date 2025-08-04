@@ -246,49 +246,26 @@ async function startHLSStreaming(
     transports;
 
   // Connect transports to specific ports for FFmpeg
-  // await audioTransportA.connect({
-  //   ip: "127.0.0.1",
-  //   port: 5004,
-  //   rtcpPort: 5005,
-  // });
-  // await videoTransportA.connect({
-  //   ip: "127.0.0.1",
-  //   port: 5006,
-  //   rtcpPort: 5007,
-  // });
-  // await audioTransportB.connect({
-  //   ip: "127.0.0.1",
-  //   port: 5008,
-  //   rtcpPort: 5009,
-  // });
-  // await videoTransportB.connect({
-  //   ip: "127.0.0.1",
-  //   port: 5010,
-  //   rtcpPort: 5011,
-  // });
-
-  await Promise.all([
-    audioTransportA.connect({
-      ip: "127.0.0.1",
-      port: 5004,
-      rtcpPort: 5005,
-    }),
-    videoTransportA.connect({
-      ip: "127.0.0.1",
-      port: 5006,
-      rtcpPort: 5007,
-    }),
-    audioTransportB.connect({
-      ip: "127.0.0.1",
-      port: 5008,
-      rtcpPort: 5009,
-    }),
-    videoTransportB.connect({
-      ip: "127.0.0.1",
-      port: 5010,
-      rtcpPort: 5011,
-    }),
-  ]);
+  await audioTransportA.connect({
+    ip: "127.0.0.1",
+    port: 5004,
+    rtcpPort: 5005,
+  });
+  await videoTransportA.connect({
+    ip: "127.0.0.1",
+    port: 5006,
+    rtcpPort: 5007,
+  });
+  await audioTransportB.connect({
+    ip: "127.0.0.1",
+    port: 5008,
+    rtcpPort: 5009,
+  });
+  await videoTransportB.connect({
+    ip: "127.0.0.1",
+    port: 5010,
+    rtcpPort: 5011,
+  });
 
   // Create consumers for each producer
   const rtpCapabilities = router.rtpCapabilities;
@@ -495,7 +472,7 @@ async function startHLSStreaming(
   });
   let filtercomplexconfig = "" + filterComplexString;
   videoIndexs.forEach((index, i) => {
-    filtercomplexconfig += `[${index}:v]setpts=PTS-STARTPTS,scale=640:480,fps=24,format=yuv420p[${
+    filtercomplexconfig += `[${index}:v]scale=640:480,fps=24,format=yuv420p[${
       index == 1 ? "left" : "right"
     }];`;
   });
@@ -522,8 +499,8 @@ async function startHLSStreaming(
     "make_zero",
     "-thread_queue_size",
     "1024",
-    // "-protocol_whitelist",
-    // "file,udp,rtp,rtcp,crypto,data",
+    "-protocol_whitelist",
+    "file,udp,rtp,rtcp,crypto,data",
     "-rtbufsize",
     "100M",
     "-analyzeduration",
@@ -532,12 +509,12 @@ async function startHLSStreaming(
     "2000000",
     // "-reorder_queue_size",
     // "512",
-    // "-use_wallclock_as_timestamps",
-    // "1",
+    "-use_wallclock_as_timestamps",
+    "1",
     "-max_delay",
     "5000000",
-    // "-copytb",
-    // "1",
+    "-copytb",
+    "1",
     // "-buffer_size ",
     // "26214400",
     ...ffmpegSDPConfig,
@@ -562,15 +539,10 @@ async function startHLSStreaming(
     "2",
 
     // Enhanced sync options
-    // "-fps_mode",
-    // "cfr", // Constant framerate mode (modern replacement for vsync)
-    // "-fps_mode",
-    // "passthrough",
-    "-vsync",
-    "cfr",
-
-    // "-async",
-    // "1000", // Allow more audio timestamp adjustment
+    "-fps_mode",
+    "cfr", // Constant framerate mode (modern replacement for vsync)
+    "-async",
+    "1000", // Allow more audio timestamp adjustment
     "-shortest", // End encoding when shortest input stream ends
     "-max_interleave_delta",
     "0",

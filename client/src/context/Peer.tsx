@@ -35,9 +35,11 @@ interface PeerContextType {
     options: TransportOptions
   ) => Transport;
   cleanup: () => void;
+  roomId: string;
 }
 
 const PeerContext = createContext<PeerContextType | undefined>(undefined);
+const DEFAULT_ROOM = "default";
 
 export default function PeerProvider({ children }: PropsWithChildren<object>) {
   const { socket } = useSocket();
@@ -50,7 +52,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
   const sendTransportRef = useRef<Transport | null>(null);
   const recvTransportRef = useRef<Transport | null>(null);
 
-  const roomId = "default";
+  const roomId = DEFAULT_ROOM;
 
   const cleanup = useCallback(() => {
     console.log("Cleaning up peer resources...");
@@ -301,6 +303,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
       createSendTransport,
       createRecvTransport,
       cleanup,
+      roomId,
     }),
     [
       device,
@@ -310,6 +313,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
       createSendTransport,
       createRecvTransport,
       cleanup,
+      roomId,
     ]
   );
 
