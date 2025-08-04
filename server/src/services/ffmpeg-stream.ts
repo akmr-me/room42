@@ -48,7 +48,7 @@ function generateSdpContent(
     fs.rmSync(dirPath, { recursive: true, force: true });
   }
 
-  peerStreams.forEach((peer, index) => {
+  peerStreams.map((peer, index) => {
     let videoSDP = `v=0\r\n`;
     videoSDP += `o=mediasoup 0 0 IN IP4 ${localIp}\r\n`;
     // @ts-ignore
@@ -194,14 +194,14 @@ async function setupHLSTransports(router: Router) {
   const audioTransportA = await router.createPlainTransport({
     listenIp: { ip: "127.0.0.1", announcedIp: undefined },
     enableSctp: false,
-    comedia: false, // Changed to true for better compatibility
+    comedia: false,
     rtcpMux: false,
   });
   // Create Plain Transport for User A's video
   const videoTransportA = await router.createPlainTransport({
     listenIp: { ip: "127.0.0.1", announcedIp: undefined },
     enableSctp: false,
-    comedia: false, // Changed to true for better compatibility
+    comedia: false,
     rtcpMux: false,
   });
 
@@ -209,7 +209,7 @@ async function setupHLSTransports(router: Router) {
   const audioTransportB = await router.createPlainTransport({
     listenIp: { ip: "127.0.0.1", announcedIp: undefined },
     enableSctp: false,
-    comedia: false, // Changed to true for better compatibility
+    comedia: false,
     rtcpMux: false,
   });
 
@@ -217,7 +217,7 @@ async function setupHLSTransports(router: Router) {
   const videoTransportB = await router.createPlainTransport({
     listenIp: { ip: "127.0.0.1", announcedIp: undefined },
     enableSctp: false,
-    comedia: false, // Changed to true for better compatibility
+    comedia: false,
     rtcpMux: false,
   });
   console.log("Audio A RTP port:", audioTransportA.tuple.localPort);
@@ -245,40 +245,50 @@ async function startHLSStreaming(
   const { audioTransportA, videoTransportA, audioTransportB, videoTransportB } =
     transports;
 
-  // Connect transports to specific ports for FFmpeg
+  const rtpCapabilities = router.rtpCapabilities;
+  let peers: PeerStreamInfo[] = [];
+
   await audioTransportA.connect({
     ip: "127.0.0.1",
     port: 5004,
     rtcpPort: 5005,
   });
-  await videoTransportA.connect({
-    ip: "127.0.0.1",
-    port: 5006,
-    rtcpPort: 5007,
-  });
+  // await videoTransportA.connect({
+  //   ip: "127.0.0.1",
+  //   port: 5006,
+  //   rtcpPort: 5007,
+  // });
   await audioTransportB.connect({
     ip: "127.0.0.1",
     port: 5008,
     rtcpPort: 5009,
   });
-  await videoTransportB.connect({
-    ip: "127.0.0.1",
-    port: 5010,
-    rtcpPort: 5011,
-  });
+  // await videoTransportB.connect({
+  //   ip: "127.0.0.1",
+  //   port: 5010,
+  //   rtcpPort: 5011,
+  // });
+
+  await Promise.all([
+    videoTransportA.connect({
+      ip: "127.0.0.1",
+      port: 5006,
+      rtcpPort: 5007,
+    }),
+    videoTransportB.connect({
+      ip: "127.0.0.1",
+      port: 5010,
+      rtcpPort: 5011,
+    }),
+  ]);
 
   // Create consumers for each producer
-  const rtpCapabilities = router.rtpCapabilities;
-  let peers: PeerStreamInfo[] = [];
 
   const audioConsumerA = await audioTransportA.consume({
     producerId: producers.audioProducerA.id,
     rtpCapabilities,
     paused: true,
   });
-
-  // ----------------------------------------------------------------------------
-
   if (
     audioConsumerA.rtpParameters.encodings &&
     audioConsumerA.rtpParameters.encodings.length > 0
@@ -295,9 +305,6 @@ async function startHLSStreaming(
       console.log(`Could not set preferred layers for audio A: ${e.message}`);
     }
   }
-
-  // ----------------------------------------------------------------------------
-
   const peerA: PeerStreamInfo = {
     userId,
     audioConsumer: audioConsumerA,
@@ -307,15 +314,15 @@ async function startHLSStreaming(
     index: 0,
   };
   peers.push(peerA);
+
   const videoConsumerA = await videoTransportA.consume({
     producerId: producers.videoProducerA.id,
     rtpCapabilities,
     paused: true,
   });
-  videoConsumerA.requestKeyFrame();
-  setTimeout(() => videoConsumerA.requestKeyFrame(), 500);
-  setTimeout(() => videoConsumerA.requestKeyFrame(), 1000);
-
+  // videoConsumerA.requestKeyFrame();
+  // setTimeout(() => videoConsumerA.requestKeyFrame(), 500);
+  // setTimeout(() => videoConsumerA.requestKeyFrame(), 1000);
   const peerVA: PeerStreamInfo = {
     userId,
     id: userId,
@@ -347,7 +354,6 @@ async function startHLSStreaming(
       console.log(`Could not set preferred layers for audio A: ${e.message}`);
     }
   }
-
   const peerB: PeerStreamInfo = {
     userId,
     id: userId,
@@ -371,9 +377,9 @@ async function startHLSStreaming(
     videoConsumer: videoConsumerB,
     index: 3,
   };
-  videoConsumerB.requestKeyFrame();
-  setTimeout(() => videoConsumerB.requestKeyFrame(), 500);
-  setTimeout(() => videoConsumerB.requestKeyFrame(), 1000);
+  // videoConsumerB.requestKeyFrame();
+  // setTimeout(() => videoConsumerB.requestKeyFrame(), 500);
+  // setTimeout(() => videoConsumerB.requestKeyFrame(), 1000);
   peers.push(peerVB);
   // Resume consumers
   // await audioConsumerA.resume();
@@ -397,7 +403,7 @@ async function startHLSStreaming(
   console.log(sdpFilePathArr);
   let ffmpegSDPConfig = [];
 
-  sdpFilePathArr.forEach((sdpFilePath, i) => {
+  sdpFilePathArr.map((sdpFilePath, i) => {
     if (sdpFilePath.includes("audio")) {
       console.log(`Adding audio input ${i + 1} to FFmpeg command`);
       ffmpegSDPConfig.push(
@@ -407,6 +413,8 @@ async function startHLSStreaming(
       ffmpegSDPConfig.push("-f", "sdp");
       ffmpegSDPConfig.push("-c:a", "libopus");
       ffmpegSDPConfig.push("-thread_queue_size", "1024");
+      if (i == 2) ffmpegSDPConfig.push("-itsoffset", "2.5");
+
       // ffmpegSDPConfig.push("-reorder_queue_size", "512");
       ffmpegSDPConfig.push("-i", sdpFilePath);
     }
@@ -417,15 +425,14 @@ async function startHLSStreaming(
         "-protocol_whitelist",
         "file,udp,rtp,rtcp,crypto,data"
       );
-      // ffmpegSDPConfig.push("-thread_queue_size", "1024");
       ffmpegSDPConfig.push("-f", "sdp");
-      // ffmpegSDPConfig.push("-reorder_queue_size", "512");
+      ffmpegSDPConfig.push("-thread_queue_size", "1024");
+      ffmpegSDPConfig.push("-reorder_queue_size", "512");
+      if (i == 3) ffmpegSDPConfig.push("-itsoffset", "2.5");
 
       ffmpegSDPConfig.push("-i", sdpFilePath);
     }
   });
-
-  // let audioMixString = '';
 
   let audioMixString = "";
   let filterComplexString = "";
@@ -473,19 +480,12 @@ async function startHLSStreaming(
   let filtercomplexconfig = "" + filterComplexString;
   videoIndexs.forEach((index, i) => {
     filtercomplexconfig += `[${index}:v]scale=640:480,fps=24,format=yuv420p[${
-      index == 1 ? "left" : "right"
+      index == 1 ? "right" : "left"
     }];`;
   });
   filtercomplexconfig += `[left][right]hstack=inputs=2[video_out]`;
   ffmpegSDPConfig.push("-filter_complex", filtercomplexconfig);
   ffmpegSDPConfig.push("-map", "[audio_out]", "-map", "[video_out]");
-
-  // for (const consumer of allConsumers) {
-  //   await consumer.resume();
-  //   if (consumer.kind === "video") {
-  //     await consumer.requestKeyFrame();
-  //   }
-  // }
 
   const ffmpegOptions = [
     // Input streams from Plain Transports
@@ -493,12 +493,12 @@ async function startHLSStreaming(
     "-y",
 
     "-fflags",
-    "+genpts+discardcorrupt",
-    // "+genpts+discardcorrupt+nobuffer",
+    // "+genpts+discardcorrupt",
+    "+genpts+discardcorrupt+nobuffer",
     "-avoid_negative_ts",
     "make_zero",
     "-thread_queue_size",
-    "1024",
+    "256",
     "-protocol_whitelist",
     "file,udp,rtp,rtcp,crypto,data",
     "-rtbufsize",
@@ -507,8 +507,8 @@ async function startHLSStreaming(
     "5000000",
     "-probesize",
     "2000000",
-    // "-reorder_queue_size",
-    // "512",
+    "-reorder_queue_size",
+    "512",
     "-use_wallclock_as_timestamps",
     "1",
     "-max_delay",
@@ -565,9 +565,9 @@ async function startHLSStreaming(
     "-bufsize",
     "3000k",
     "-g",
-    "48", // GOP size aligned with 2-second segments (24fps × 2s)
+    "24", // GOP size aligned with 2-second segments (24fps × 2s)
     "-keyint_min",
-    "48", // Match GOP size for consistency
+    "24", // Match GOP size for consistency
     "-sc_threshold",
     "0", // Disable scene change detection
     "-r",
@@ -575,7 +575,7 @@ async function startHLSStreaming(
     "-x264opts",
     "no-scenecut:vbv-maxrate=1800:vbv-bufsize=3000:nal-hrd=cbr", // CBR mode for better sync
     "-force_key_frames",
-    "expr:gte(t,n_forced*2)",
+    "expr:gte(t,n_forced*1)",
     "-max_muxing_queue_size",
     "9999", // Prevent muxing queue errors
     "-muxdelay",
@@ -590,7 +590,7 @@ async function startHLSStreaming(
     "-f",
     "hls",
     "-hls_time",
-    "2", // 2-second segments
+    "1", // 2-second segments
     "-hls_list_size",
     "5",
     "-hls_flags",
@@ -652,48 +652,14 @@ async function startHLSStreaming(
 
   console.log("HLS streaming started", JSON.stringify(ffmpegOptions));
 
-  // --- 7. Wait for FFmpeg to initialize, then resume consumers sequentially ---
+  // After starting the FFmpeg process
   setTimeout(async () => {
     try {
-      // Resume consumers one by one with improved keyframe handling
       for (const consumer of allConsumers) {
-        if (consumer.kind === "video") {
-          // Request multiple keyframes with increasing delays
-          await consumer.requestKeyFrame();
-          console.log(
-            `Initial keyframe requested for video consumer ${consumer.id}`
-          );
-
-          // Wait longer before resuming video consumers
-          await new Promise((resolve) => setTimeout(resolve, 500));
-
-          // Request another keyframe
-          await consumer.requestKeyFrame();
-          console.log(
-            `Second keyframe requested for video consumer ${consumer.id}`
-          );
-
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        }
-
-        // Resume the consumer
         await consumer.resume();
-        console.log(`Resumed consumer ${consumer.id}`);
-
-        // Request one more keyframe after resuming video consumers
-        if (consumer.kind === "video") {
-          await new Promise((resolve) => setTimeout(resolve, 200));
-          await consumer.requestKeyFrame();
-          console.log(
-            `Post-resume keyframe requested for video consumer ${consumer.id}`
-          );
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 200)); // Increased delay between consumers
       }
       console.log(`All consumers resumed for room ${"some id"}`);
-
-      // Set up periodic keyframe requests for video consumers
+      // Now, set up the periodic keyframe requests
       const keyframeInterval = setInterval(() => {
         videoConsumers.forEach((consumer) => {
           consumer.requestKeyFrame();
@@ -701,19 +667,12 @@ async function startHLSStreaming(
             `Periodic keyframe requested for video consumer ${consumer.id}`
           );
         });
-      }, 5000); // Request keyframes every 5 seconds
-
-      // Store the interval for cleanup
-      // if (hlsProcesses.has(roomId)) {
-      //   const hlsProcess = hlsProcesses.get(roomId);
-      //   if (hlsProcess) {
-      //     hlsProcess.keyframeInterval = keyframeInterval;
-      //   }
-      // }
+      }, 3000); // Request keyframes every 3 seconds
     } catch (error) {
-      console.error(`Error resuming consumers for room ${"someerror"}:`, error);
+      console.error(`Error resuming consumers:`, error);
     }
-  }, 3000);
+  }, 5000); // Give FFmpeg more time to boot up
+
   return hlsProcess;
 }
 

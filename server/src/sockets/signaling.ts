@@ -242,53 +242,6 @@ export function registerSocketEvents(io: Server, socket: Socket) {
 
       callback({ id: producer.id });
 
-      // Improved streaming setup with better timing
-      const totalPeers = room.peers.size;
-      if (totalPeers == 2) {
-        // Clear any existing timeout
-        if (room.streamingTimeout) {
-          clearTimeout(room.streamingTimeout);
-        }
-
-        // Set new timeout with proper validation
-        room.streamingTimeout = setTimeout(async () => {
-          const validPeers = [...room.peers.values()];
-
-          if (validPeers.length == 2) {
-            console.log("valid", validPeers);
-            const transports = await setupHLSTransports(room.router);
-            const producers = {
-              audioProducerA: validPeers[0].producers.audio,
-              videoProducerA: validPeers[0].producers.video,
-              audioProducerB: validPeers[1].producers.audio,
-              videoProducerB: validPeers[1].producers.video,
-            };
-            console.log("producers", producers);
-            console.log(
-              "Producing audio SSRC:",
-              producers.audioProducerA.rtpParameters.encodings[0].ssrc
-            );
-            console.log(
-              "PayloadType:",
-              producers.audioProducerA.rtpParameters.codecs[0].payloadType
-            );
-            console.log(
-              "Producing audio SSRC:",
-              producers.audioProducerB.rtpParameters.encodings[0].ssrc
-            );
-            console.log(
-              "PayloadType:",
-              producers.audioProducerB.rtpParameters.codecs[0].payloadType
-            );
-            await startHLSStreaming(transports, producers, room.router, peerId);
-          } else {
-            console.log(
-              `Not enough valid peers (${validPeers.length}) for streaming`
-            );
-          }
-        }, 1000); // Reduced timeout for faster startup
-      }
-
       console.log(`✅ Producer created [${kind}]: ${producer.id}`);
     } catch (error) {
       console.error("❌ Failed to produce:", error);
@@ -388,6 +341,40 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       // callback({ resumed: true });
     } else {
       callback({ error: "Consumer not found" });
+    }
+  });
+
+  socket.on("go-live", async (data, callback) => {
+    const { roomId = DEFAULT_ROOM, peerId } = data;
+    const room = rooms.get(roomId);
+    if (!room) return callback({ error: "Room not found" });
+    if (room.peers.size < 2) return callback({ error: "Not enough peers" });
+
+    if (room.peers.size == 2) {
+      const transports = await setupHLSTransports(room.router);
+      console.log(room.peers);
+
+      const validPeers = [...room.peers.values()];
+      console.log(validPeers);
+      console.log(validPeers[0]);
+      const producers = {
+        audioProducerA: validPeers[0].producers.audio,
+        videoProducerA: validPeers[0].producers.video,
+        audioProducerB: validPeers[1].producers.audio,
+        videoProducerB: validPeers[1].producers.video,
+      };
+
+      const hlsProcess = await startHLSStreaming(
+        transports,
+        producers,
+        room.router,
+        peerId
+      );
+
+      room.hlsProcess = hlsProcess;
+      callback({ started: true });
+    } else {
+      callback({ error: "More than enough peers" });
     }
   });
 }

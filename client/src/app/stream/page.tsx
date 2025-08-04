@@ -25,6 +25,7 @@ export default function Page() {
   const [connectionStatus, setConnectionStatus] = useState(
     "Waiting for connection..."
   );
+  const [isLive, setIsLive] = useState(false);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -173,6 +174,7 @@ export default function Page() {
     console.error("Socket connection error:", error);
     setError("Connection failed. Please check your internet connection.");
     setIsConnecting(false);
+    setIsLive(false);
     setConnectionStatus("Connection failed");
   }, []);
 
@@ -180,6 +182,7 @@ export default function Page() {
     console.log("Socket disconnected:", reason);
     setIsConnected(false);
     setIsConnecting(false);
+    setIsLive(false);
     setConnectionStatus("Disconnected");
     setError("Connection lost. Attempting to reconnect...");
   }, []);
@@ -403,7 +406,7 @@ export default function Page() {
       socket.emit(
         "stream",
         {
-          user_id: userId,
+          peerId: userId,
         },
         async (response) => {
           console.log("Received stream response:", response);
@@ -573,7 +576,20 @@ export default function Page() {
     cleanup();
   };
 
-  const handleGoLive = () => {};
+  const handleGoLive = () => {
+    const userId = localStorage.getItem("user_id");
+    socket.emit("go-live", { peerId: userId }, (response) => {
+      if (response && response.error) {
+        console.error("Error going live:", response.error);
+        setError("Failed to go live " + response.error);
+        return;
+      }
+
+      console.log("Successfully went live");
+      setIsLive(true);
+      setConnectionStatus("Broadcasting...");
+    });
+  };
 
   return (
     <div className="min-h-screen bg-gray-900 text-white">
@@ -757,7 +773,7 @@ export default function Page() {
           )}
 
           {/* Go Live */}
-          {hasMediaPermissions && isConnected && (
+          {!isLive && hasMediaPermissions && isConnected && (
             <button
               onClick={handleGoLive}
               className="px-4 py-3 bg-gray-600 hover:bg-gray-700 rounded-full text-white font-medium transition-colors cursor-pointer"
