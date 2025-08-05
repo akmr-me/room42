@@ -1,7 +1,15 @@
 "use client";
 
 import { usePeer } from "@/context/Peer";
+import { disconnectSocket } from "@/context/socketInstance";
 import { useSocket } from "@/context/Socket";
+import {
+  ConsumerOptions,
+  Producer,
+  RtpCapabilities,
+  Transport,
+  TransportOptions,
+} from "mediasoup-client/types";
 import { useEffect, useRef, useState, useCallback } from "react";
 
 export default function Page() {
@@ -18,8 +26,6 @@ export default function Page() {
   } = usePeer();
   console.log("device", device);
   console.log("recvTransport", recvTransport);
-  const [isVideoOn, setIsVideoOn] = useState(true);
-  const [isAudioOn, setIsAudioOn] = useState(true);
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState(
@@ -31,14 +37,17 @@ export default function Page() {
   const [error, setError] = useState<string | null>(null);
   const [hasMediaPermissions, setHasMediaPermissions] = useState(false);
   const [permissionRequested, setPermissionRequested] = useState(false);
-  const [existingProducers, setExistingProducers] = useState([]);
+  const [existingProducers, setExistingProducers] = useState<ProducerType[]>(
+    []
+  );
+  const [isLoading, setIsLoading] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
-  const videoProducerRef = useRef(null);
-  const audioProducerRef = useRef(null);
+  const videoProducerRef = useRef<Producer>(null);
+  const audioProducerRef = useRef<Producer>(null);
   const consumersRef = useRef(new Map());
-  const cleanupCallbacksRef = useRef([]);
+  const cleanupCallbacksRef = useRef<Array<() => void>>([]);
 
   type ProducerType = {
     producerId: string;
@@ -106,7 +115,7 @@ export default function Page() {
     // Run cleanup callbacks
     cleanupCallbacksRef.current.forEach((callback) => {
       try {
-        callback();
+        if (typeof callback === "function") callback();
       } catch (err) {
         console.warn("Error in cleanup callback:", err);
       }
@@ -129,7 +138,6 @@ export default function Page() {
     setError(null);
   }, [localStream, socket, cleanupPeer]);
 
-  // Request media permissions
   const requestMediaPermissions = async () => {
     if (permissionRequested) return hasMediaPermissions;
 
@@ -153,15 +161,20 @@ export default function Page() {
       console.error("Media permission error:", err);
       let errorMessage = "Media access denied. ";
 
-      if (err.name === "NotAllowedError") {
-        errorMessage +=
-          "Please allow camera and microphone access in your browser settings.";
-      } else if (err.name === "NotFoundError") {
-        errorMessage += "No camera or microphone found.";
-      } else if (err.name === "NotReadableError") {
-        errorMessage += "Camera or microphone is already in use.";
+      if (typeof err === "object" && err !== null && "name" in err) {
+        if ((err as DOMException).name === "NotAllowedError") {
+          errorMessage +=
+            "Please allow camera and microphone access in your browser settings.";
+        } else if ((err as DOMException).name === "NotFoundError") {
+          errorMessage += "No camera or microphone found.";
+        } else if ((err as DOMException).name === "NotReadableError") {
+          errorMessage += "Camera or microphone is already in use.";
+        } else {
+          errorMessage +=
+            (err as DOMException).message || "Unknown error occurred.";
+        }
       } else {
-        errorMessage += err.message || "Unknown error occurred.";
+        errorMessage += "Unknown error occurred.";
       }
 
       setError(errorMessage);
@@ -176,6 +189,7 @@ export default function Page() {
     setIsConnecting(false);
     setIsLive(false);
     setConnectionStatus("Connection failed");
+    disconnectSocket();
   }, []);
 
   const handleSocketDisconnect = useCallback((reason: string) => {
@@ -185,7 +199,12 @@ export default function Page() {
     setIsLive(false);
     setConnectionStatus("Disconnected");
     setError("Connection lost. Attempting to reconnect...");
+    disconnectSocket();
   }, []);
+  const handleLiveStarted = () => {
+    setIsLive(true);
+    setConnectionStatus("Broadcasting...");
+  };
 
   // Setup socket listeners
   useEffect(() => {
@@ -193,10 +212,12 @@ export default function Page() {
 
     socket.on("connect_error", handleSocketError);
     socket.on("disconnect", handleSocketDisconnect);
+    socket.on("live-started", handleLiveStarted);
 
     return () => {
       socket.off("connect_error", handleSocketError);
       socket.off("disconnect", handleSocketDisconnect);
+      socket.off("live-started", handleLiveStarted);
     };
   }, [socket, handleSocketError, handleSocketDisconnect]);
 
@@ -239,7 +260,10 @@ export default function Page() {
           peerId: socket.id,
           rtpCapabilities: device.rtpCapabilities,
         },
-        async (response) => {
+        async (response: {
+          error?: string;
+          consumerData?: ConsumerOptions;
+        }) => {
           try {
             console.log("consume response", response);
             if (response.error) {
@@ -249,6 +273,7 @@ export default function Page() {
             }
 
             const { consumerData } = response;
+            if (!consumerData) return;
             console.log("consumerData", consumerData);
 
             const consumer = await recvTransport.consume({
@@ -283,7 +308,9 @@ export default function Page() {
             } else if (kind === "audio") {
               // For audio, we need to add it to existing stream or create new one
               if (remoteVideoRef.current && remoteVideoRef.current.srcObject) {
-                remoteVideoRef.current.srcObject.addTrack(consumer.track);
+                const currentStream = remoteVideoRef.current
+                  .srcObject as MediaStream;
+                currentStream.addTrack(consumer.track);
               } else {
                 setRemoteStream(remoteStream);
                 if (remoteVideoRef.current) {
@@ -306,11 +333,12 @@ export default function Page() {
   console.log({ remoteStream, remoteVideoRef });
 
   useEffect(() => {
-    if (sendTransport && (isVideoOn || isAudioOn)) {
+    if (sendTransport) {
       startMedia(sendTransport);
     }
-  }, [sendTransport, isVideoOn, isAudioOn]);
-  const startMedia = async (sendTransport) => {
+  }, [sendTransport]);
+
+  const startMedia = async (sendTransport: Transport | null) => {
     if (!sendTransport) {
       setError("Not ready to send media. Please try reconnecting.");
       return;
@@ -327,24 +355,20 @@ export default function Page() {
       }
       setLocalStream(stream);
 
-      if (isVideoOn) {
-        const videoTrack = stream.getVideoTracks()[0];
-        if (videoTrack) {
-          const videoProducer = await sendTransport.produce({
-            track: videoTrack,
-          });
-          videoProducerRef.current = videoProducer;
-        }
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        const videoProducer = await sendTransport.produce({
+          track: videoTrack,
+        });
+        videoProducerRef.current = videoProducer;
       }
 
-      if (isAudioOn) {
-        const audioTrack = stream.getAudioTracks()[0];
-        if (audioTrack) {
-          const audioProducer = await sendTransport.produce({
-            track: audioTrack,
-          });
-          audioProducerRef.current = audioProducer;
-        }
+      const audioTrack = stream.getAudioTracks()[0];
+      if (audioTrack) {
+        const audioProducer = await sendTransport.produce({
+          track: audioTrack,
+        });
+        audioProducerRef.current = audioProducer;
       }
     } catch (err) {
       console.error("Error starting media:", err);
@@ -352,23 +376,10 @@ export default function Page() {
     }
   };
 
-  const getLocalAudioStreamAndTrack = async () => {
-    try {
-      const audioStream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-      });
-      const audioTrack = audioStream.getAudioTracks()[0];
-      return audioTrack;
-    } catch (err) {
-      console.error("Error getting audio track:", err);
-      throw new Error("Failed to access microphone");
-    }
-  };
-
   const leaveRoom = () => {
     if (!socket) return;
 
-    socket.emit("leave-stream", (response) => {
+    socket.emit("leave-stream", (response: { error?: string }) => {
       if (response && response.error) {
         console.error("Error leaving room:", response.error);
         setError("Failed to leave room properly");
@@ -408,7 +419,14 @@ export default function Page() {
         {
           peerId: userId,
         },
-        async (response) => {
+        async (response: {
+          error?: string;
+          sendTransportOptions?: TransportOptions;
+          recvTransportOptions?: TransportOptions;
+          rtpCapabilities?: RtpCapabilities;
+          peerIds?: string[];
+          existingProducers?: ProducerType[];
+        }) => {
           console.log("Received stream response:", response);
           try {
             if (response.error) {
@@ -423,14 +441,24 @@ export default function Page() {
               sendTransportOptions,
               recvTransportOptions,
               rtpCapabilities,
-              peerIds,
               existingProducers,
             } = response;
+            if (
+              !sendTransportOptions ||
+              !recvTransportOptions ||
+              !rtpCapabilities
+            )
+              return;
 
             console.log("Received stream response:", response);
 
             const newDevice = await createDevice(rtpCapabilities);
-            console.log(newDevice, rtpCapabilities);
+            console.log(
+              "device and router capabilities",
+              newDevice,
+              rtpCapabilities
+            );
+
             const newSentTransport = createSendTransport(
               newDevice,
               sendTransportOptions
@@ -454,29 +482,14 @@ export default function Page() {
               }
             });
 
-            // socket.on("stream", handleNewProducer);
-            // socket.on("new-produce", handleNewProducer);
-
-            // Get audio track and produce
-            const audioTrack = await getLocalAudioStreamAndTrack();
-            const newAudioProducer = await newSentTransport.produce({
-              track: audioTrack,
-            });
-            audioProducerRef.current = newAudioProducer;
-
             // Consume existing producers
             console.log({ existingProducers });
-            setExistingProducers(existingProducers);
-            // for (const producerInfo of existingProducers) {
-            //   await consume(producerInfo);
-            // }
+            if (existingProducers?.length)
+              setExistingProducers(existingProducers);
 
             setIsConnected(true);
             setIsConnecting(false);
             setConnectionStatus("Connected");
-
-            // Start media after successful connection
-            // await startMedia(newSentTransport);
           } catch (err) {
             console.error("Error in stream callback:", err);
             setError("Failed to establish connection");
@@ -492,6 +505,7 @@ export default function Page() {
       setConnectionStatus("Failed to start");
     }
   };
+
   useEffect(() => {
     return () => {
       localStream?.getTracks().forEach((track) => track.stop());
@@ -512,63 +526,6 @@ export default function Page() {
     };
   }, [device, recvTransport]);
 
-  const toggleVideo = async () => {
-    if (!localStream) return;
-
-    const videoTrack = localStream.getVideoTracks()[0];
-
-    if (isVideoOn) {
-      // Turn off video
-      if (videoTrack) {
-        videoTrack.stop();
-      }
-      if (videoProducerRef.current) {
-        try {
-          await videoProducerRef.current.close();
-          videoProducerRef.current = null;
-        } catch (err) {
-          console.warn("Error closing video producer:", err);
-        }
-      }
-    } else {
-      // Turn on video
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-        });
-        const newVideoTrack = stream.getVideoTracks()[0];
-
-        if (localVideoRef.current && localVideoRef.current.srcObject) {
-          localVideoRef.current.srcObject.addTrack(newVideoTrack);
-        }
-
-        if (sendTransport) {
-          const videoProducer = await sendTransport.produce({
-            track: newVideoTrack,
-          });
-          videoProducerRef.current = videoProducer;
-        }
-      } catch (err) {
-        console.error("Error turning on video:", err);
-        setError("Failed to turn on camera");
-        return;
-      }
-    }
-
-    setIsVideoOn(!isVideoOn);
-  };
-  console.log({ isVideoOn });
-  const toggleAudio = () => {
-    if (!localStream) return;
-
-    const audioTrack = localStream.getAudioTracks()[0];
-    if (audioTrack) {
-      audioTrack.enabled = !isAudioOn;
-    }
-
-    setIsAudioOn(!isAudioOn);
-  };
-
   const endCall = () => {
     console.log("Ending call...");
     leaveRoom();
@@ -577,18 +534,26 @@ export default function Page() {
   };
 
   const handleGoLive = () => {
+    console.log("Going live...");
+    setIsLoading(true);
     const userId = localStorage.getItem("user_id");
-    socket.emit("go-live", { peerId: userId }, (response) => {
-      if (response && response.error) {
-        console.error("Error going live:", response.error);
-        setError("Failed to go live " + response.error);
-        return;
-      }
+    socket.emit(
+      "go-live",
+      { peerId: userId },
+      (response: { error?: string }) => {
+        if (response && response.error) {
+          console.error("Error going live:", response.error);
+          setError("Failed to go live " + response.error);
+          setIsLoading(false);
+          return;
+        }
 
-      console.log("Successfully went live");
-      setIsLive(true);
-      setConnectionStatus("Broadcasting...");
-    });
+        console.log("Successfully went live");
+        setIsLive(true);
+        setIsLoading(false);
+        setConnectionStatus("Broadcasting...");
+      }
+    );
   };
 
   return (
@@ -663,14 +628,6 @@ export default function Page() {
               playsInline
               className="w-full h-full object-cover"
             />
-            {!isVideoOn && (
-              <div className="absolute inset-0 bg-gray-700 flex items-center justify-center">
-                <div className="text-center">
-                  <p className="text-6xl mb-2">📴</p>
-                  <p className="text-gray-400">Camera Off</p>
-                </div>
-              </div>
-            )}
             <div className="absolute bottom-4 left-4 bg-black/50 px-3 py-1 rounded-full text-sm">
               You
             </div>
@@ -708,36 +665,6 @@ export default function Page() {
       {/* Controls */}
       <div className="bg-gray-800 px-6 py-4 border-t border-gray-700">
         <div className="flex items-center justify-center gap-4">
-          {/* Audio Toggle */}
-          <button
-            onClick={toggleAudio}
-            disabled={!hasMediaPermissions}
-            className={`p-3 rounded-full transition-colors ${
-              !hasMediaPermissions
-                ? "bg-gray-600 text-gray-400 cursor-not-allowed"
-                : isAudioOn
-                ? "bg-gray-700 hover:bg-gray-600 text-white"
-                : "bg-red-600 hover:bg-red-700 text-white"
-            }`}
-          >
-            {isAudioOn ? <p>🎙️</p> : <p>🔇</p>}
-          </button>
-
-          {/* Video Toggle */}
-          <button
-            onClick={toggleVideo}
-            disabled={!hasMediaPermissions}
-            className={`p-3 rounded-full transition-colors ${
-              !hasMediaPermissions
-                ? "bg-gray-600 text-gray-400 cursor-not-allowed"
-                : isVideoOn
-                ? "bg-gray-700 hover:bg-gray-600 text-white"
-                : "bg-red-600 hover:bg-red-700 text-white"
-            }`}
-          >
-            {isVideoOn ? <p>📹</p> : <p>📵</p>}
-          </button>
-
           {/* Call Controls */}
           {!isConnected && !isConnecting ? (
             <button
@@ -776,9 +703,10 @@ export default function Page() {
           {!isLive && hasMediaPermissions && isConnected && (
             <button
               onClick={handleGoLive}
+              disabled={isLoading}
               className="px-4 py-3 bg-gray-600 hover:bg-gray-700 rounded-full text-white font-medium transition-colors cursor-pointer"
             >
-              📺 Go Live
+              {isLoading ? "📺 Going Live..." : "📺 Go Live"}
             </button>
           )}
         </div>

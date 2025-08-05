@@ -1,10 +1,8 @@
-import ffmpeg from "fluent-ffmpeg";
 import fs from "fs";
 import { Router } from "mediasoup/node/lib/RouterTypes";
 import path from "path";
 import { spawn } from "child_process";
-
-const activeProcesses = new Map<string, any>();
+import { DEFAULT_ROOM, rooms } from "../sockets/signaling";
 
 interface PeerStreamInfo {
   index?: number;
@@ -41,7 +39,6 @@ function generateSdpContent(
   localIp: string = "127.0.0.1"
 ): string[] {
   let mediaIndex = 0;
-  // let defafultSDP = sdp;
   let sdpPathArray: string[] = [];
   const dirPath = path.join(process.cwd(), "public", "hls", "combination");
   if (fs.existsSync(dirPath)) {
@@ -182,12 +179,31 @@ function generateSdpContent(
   return sdpPathArray;
 }
 
-function stopFFmpeg(port: string) {
-  const process = activeProcesses.get(port);
-  if (process) {
-    process.kill("SIGINT");
-    activeProcesses.delete(port);
+async function stopFFmpeg(roomId: string) {
+  const room = rooms.get(roomId);
+  const ffmpegProcess = room.ffmpegProcess;
+  if (ffmpegProcess && !ffmpegProcess.killed) {
+    try {
+      ffmpegProcess.kill("SIGTERM");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (!ffmpegProcess.killed) ffmpegProcess.kill("SIGKILL");
+      room.ffmpegProcess = null;
+    } catch (error) {
+      console.error("Error stopping FFmpeg:", error);
+    }
   }
+  // close all consumers and transports for ffmpeg process
+  if (!room.allConsumers || !room.allConsumers.length) return;
+  for (const consumer of room.allConsumers) {
+    if (!consumer.closed) await consumer.close();
+  }
+  room.allConsumers = [];
+  if (!room.allTransports || !room.allTransports.length) return;
+  for (const transport of room.allTransports) {
+    if (!transport.closed) await transport.close();
+  }
+  room.allTransports = [];
+  console.log("********************FFmpeg stopped********************");
 }
 async function setupHLSTransports(router: Router) {
   // Create Plain Transport for User A's audio
@@ -220,14 +236,6 @@ async function setupHLSTransports(router: Router) {
     comedia: false,
     rtcpMux: false,
   });
-  console.log("Audio A RTP port:", audioTransportA.tuple.localPort);
-  console.log("Audio A RTCP port:", audioTransportA.rtcpTuple?.localPort);
-  console.log("Video A RTP port:", videoTransportA.tuple.localPort);
-  console.log("Video A RTCP port:", videoTransportA.rtcpTuple?.localPort);
-  console.log("Audio B RTP port:", audioTransportB.tuple.localPort);
-  console.log("Audio B RTCP port:", audioTransportB.rtcpTuple?.localPort);
-  console.log("Video B RTP port:", videoTransportB.tuple.localPort);
-  console.log("Video B RTCP port:", videoTransportB.rtcpTuple?.localPort);
 
   return {
     audioTransportA,
@@ -240,7 +248,8 @@ async function startHLSStreaming(
   transports: any,
   producers: any,
   router: Router,
-  userId: string
+  userId: string,
+  roomId: string = DEFAULT_ROOM
 ) {
   const { audioTransportA, videoTransportA, audioTransportB, videoTransportB } =
     transports;
@@ -320,9 +329,6 @@ async function startHLSStreaming(
     rtpCapabilities,
     paused: true,
   });
-  // videoConsumerA.requestKeyFrame();
-  // setTimeout(() => videoConsumerA.requestKeyFrame(), 500);
-  // setTimeout(() => videoConsumerA.requestKeyFrame(), 1000);
   const peerVA: PeerStreamInfo = {
     userId,
     id: userId,
@@ -377,15 +383,8 @@ async function startHLSStreaming(
     videoConsumer: videoConsumerB,
     index: 3,
   };
-  // videoConsumerB.requestKeyFrame();
-  // setTimeout(() => videoConsumerB.requestKeyFrame(), 500);
-  // setTimeout(() => videoConsumerB.requestKeyFrame(), 1000);
   peers.push(peerVB);
-  // Resume consumers
-  // await audioConsumerA.resume();
-  // await videoConsumerA.resume();
-  // await audioConsumerB.resume();
-  // await videoConsumerB.resume();
+
   const allConsumers = [
     audioConsumerA,
     videoConsumerA,
@@ -395,49 +394,44 @@ async function startHLSStreaming(
   const audioConsumers = [audioConsumerA, audioConsumerB];
   const videoConsumers = [videoConsumerA, videoConsumerB];
 
-  console.log("----------------------------------------");
-
-  console.log("----------------------------------------");
-
   const sdpFilePathArr = generateSdpContent(peers);
   console.log(sdpFilePathArr);
-  let ffmpegSDPConfig = [];
+  let ffmpegInputAndFilterOptions = [];
 
   sdpFilePathArr.map((sdpFilePath, i) => {
     if (sdpFilePath.includes("audio")) {
       console.log(`Adding audio input ${i + 1} to FFmpeg command`);
-      ffmpegSDPConfig.push(
+      ffmpegInputAndFilterOptions.push(
         "-protocol_whitelist",
         "file,udp,rtp,rtcp,crypto,data"
       );
-      ffmpegSDPConfig.push("-f", "sdp");
-      ffmpegSDPConfig.push("-c:a", "libopus");
-      ffmpegSDPConfig.push("-thread_queue_size", "1024");
-      if (i == 2) ffmpegSDPConfig.push("-itsoffset", "2.5");
+      ffmpegInputAndFilterOptions.push("-f", "sdp");
+      ffmpegInputAndFilterOptions.push("-c:a", "libopus");
+      ffmpegInputAndFilterOptions.push("-thread_queue_size", "1024");
+      if (i == 2) ffmpegInputAndFilterOptions.push("-itsoffset", "2.6");
 
-      // ffmpegSDPConfig.push("-reorder_queue_size", "512");
-      ffmpegSDPConfig.push("-i", sdpFilePath);
+      // ffmpegInputAndFilterOptions.push("-reorder_queue_size", "512");
+      ffmpegInputAndFilterOptions.push("-i", sdpFilePath);
     }
     // });
     // sdpFilePathArr.forEach((sdpFilePath) => {
     if (sdpFilePath.includes("video")) {
-      ffmpegSDPConfig.push(
+      ffmpegInputAndFilterOptions.push(
         "-protocol_whitelist",
         "file,udp,rtp,rtcp,crypto,data"
       );
-      ffmpegSDPConfig.push("-f", "sdp");
-      ffmpegSDPConfig.push("-thread_queue_size", "1024");
-      ffmpegSDPConfig.push("-reorder_queue_size", "512");
-      if (i == 3) ffmpegSDPConfig.push("-itsoffset", "2.5");
+      ffmpegInputAndFilterOptions.push("-f", "sdp");
+      ffmpegInputAndFilterOptions.push("-thread_queue_size", "1024");
+      ffmpegInputAndFilterOptions.push("-reorder_queue_size", "512");
+      if (i == 3) ffmpegInputAndFilterOptions.push("-itsoffset", "2.8");
 
-      ffmpegSDPConfig.push("-i", sdpFilePath);
+      ffmpegInputAndFilterOptions.push("-i", sdpFilePath);
     }
   });
 
   let audioMixString = "";
   let filterComplexString = "";
 
-  // Ultra-simplified audio handling for maximum reliability
   if (audioConsumers.length > 0) {
     // For each audio stream, apply more robust processing for better sync
     for (let i = 0; i < audioConsumers.length; i++) {
@@ -484,11 +478,16 @@ async function startHLSStreaming(
     }];`;
   });
   filtercomplexconfig += `[left][right]hstack=inputs=2[video_out]`;
-  ffmpegSDPConfig.push("-filter_complex", filtercomplexconfig);
-  ffmpegSDPConfig.push("-map", "[audio_out]", "-map", "[video_out]");
+  ffmpegInputAndFilterOptions.push("-filter_complex", filtercomplexconfig);
+  ffmpegInputAndFilterOptions.push(
+    "-map",
+    "[audio_out]",
+    "-map",
+    "[video_out]"
+  );
 
   const ffmpegOptions = [
-    // Input streams from Plain Transports
+    // globals
     "-report",
     "-y",
 
@@ -517,18 +516,9 @@ async function startHLSStreaming(
     "1",
     // "-buffer_size ",
     // "26214400",
-    ...ffmpegSDPConfig,
-    //     "-filter_complex",
-    //     `[0:a][2:a]amix=inputs=2:duration=first:dropout_transition=2[audio_out];
-    //   [1:v]scale=640:480[left];
-    //   [3:v]scale=640:480[right];
-    //   [left][right]hstack=inputs=2[video_out]
-    // `,
+    // inputs
+    ...ffmpegInputAndFilterOptions,
 
-    // "-map",
-    // "[video_out]",
-    // "-map",
-    // "[audio_out]",
     "-c:a",
     "aac",
     "-b:a",
@@ -613,18 +603,13 @@ async function startHLSStreaming(
   // const ffmpegpaht = "C:\ffmpeg\ffmpeg-7.1.1-essentials_build\bin";
   const ffmpegpaht =
     "C:\\ffmpeg\\ffmpeg-7.1.1-essentials_build\\bin\\ffmpeg.exe";
-  let hlsProcess = spawn("ffmpeg", ffmpegOptions);
-  //  {
-  //   cwd: path.join(process.cwd(), "public/hls/combination/test"),
-  //   detached: false,
-  //   stdio: ["pipe", "pipe", "pipe"],
-  // }
+  let ffmpegProcess = spawn("ffmpeg", ffmpegOptions);
 
-  hlsProcess.stdout.on("data", (data) => {
+  ffmpegProcess.stdout.on("data", (data) => {
     console.log(`FFmpeg stdout: ${data}`);
   });
 
-  hlsProcess.stderr.on("data", (data) => {
+  ffmpegProcess.stderr.on("data", (data) => {
     const message = data.toString();
 
     // Filter out common non-critical messages
@@ -646,11 +631,14 @@ async function startHLSStreaming(
     }
   });
 
-  hlsProcess.on("close", (code) => {
+  ffmpegProcess.on("close", (code) => {
     console.log(`FFmpeg process exited with code ${code}`);
   });
 
-  console.log("HLS streaming started", JSON.stringify(ffmpegOptions));
+  console.log(
+    "HLS streaming started with options",
+    JSON.stringify(ffmpegOptions, null, 2)
+  );
 
   // After starting the FFmpeg process
   setTimeout(async () => {
@@ -673,13 +661,12 @@ async function startHLSStreaming(
     }
   }, 5000); // Give FFmpeg more time to boot up
 
-  return hlsProcess;
+  const room = rooms.get(roomId);
+
+  room.allConsumers = allConsumers;
+  room.allTransports = transports;
+
+  return ffmpegProcess;
 }
 
-export {
-  stopFFmpeg,
-  activeProcesses,
-  // startMultiRTPToHLS,
-  setupHLSTransports,
-  startHLSStreaming,
-};
+export { stopFFmpeg, setupHLSTransports, startHLSStreaming };

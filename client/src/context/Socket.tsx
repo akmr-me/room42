@@ -13,17 +13,13 @@ type SocketContextType = {
 const SocketContext = createContext<SocketContextType | undefined>(undefined);
 
 import { PropsWithChildren } from "react";
+import { getSocket } from "./socketInstance";
 
 export default function SocketProvider({
   children,
 }: PropsWithChildren<object>) {
-  const socket = useMemo(
-    () =>
-      io("http://localhost:8000", {
-        transports: ["websocket"],
-      }),
-    []
-  );
+  const socket = getSocket();
+
   return (
     <SocketContext.Provider value={{ socket }}>
       {children}

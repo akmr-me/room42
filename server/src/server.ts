@@ -18,18 +18,12 @@ const io = new Server(server, {
 // middleware
 app.use(express.json());
 app.use(cors());
-// Routes
-app.use("/api", require("./routes").default);
-// --- ADD THIS LINE ---
-// This serves all files directly from the 'public' directory
-app.use(express.static(path.join(process.cwd(), "public")));
+// app.use("/api", require("./routes").default);
 
-// Your existing HLS specific route (keep this if you want the /hls prefix for HLS)
-// app.use("/hls", express.static(path.join(process.cwd(), "public", "hls")));
+app.use(express.static(path.join(process.cwd(), "public")));
 
 // Socker
 io.on("connection", (socket) => {
-  console.log(`socket connected on ${socket.id}`);
   registerSocketEvents(io, socket);
 });
 

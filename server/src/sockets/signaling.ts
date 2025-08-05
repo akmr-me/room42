@@ -3,75 +3,32 @@ import {
   createRouter,
   createWebRtcTransport,
 } from "../services/mediasoupHandler";
-import { createPlainConsumer } from "../streaming/mediasoupFFmpeg";
 import {
-  activeProcesses,
   setupHLSTransports,
   startHLSStreaming,
-  // startMultiRTPToHLS,
   stopFFmpeg,
 } from "../services/ffmpeg-stream";
+import { extractTransportOptions } from "../utils";
 
-const DEFAULT_ROOM = "default";
-const rooms = new Map(); // roomId -> roomState
-
-// Per-room port management
-const roomPortCounters = new Map<string, number>();
+export const DEFAULT_ROOM = "default";
+export const rooms = new Map(); // roomId -> roomState
 
 function getOrCreateRoom(roomId: string) {
   if (!rooms.has(roomId)) {
     rooms.set(roomId, {
       router: null,
       peers: new Map(),
-      streamingState: {
-        isStreaming: false,
-        ffmpegProcess: null,
-        pendingSetup: false,
-      },
+      ffmpegProcess: null,
     });
-    // Initialize port counter for this room
-    roomPortCounters.set(roomId, 5036 + rooms.size * 100);
   }
   return rooms.get(roomId);
-}
-
-function getNextPort(roomId: string): number {
-  const currentPort = roomPortCounters.get(roomId) || 50136;
-  roomPortCounters.set(roomId, currentPort + 2);
-  return currentPort;
-}
-
-async function destroyPeer(peer: any, roomId: string) {
-  try {
-    // Stop FFmpeg if it's running
-    if (peer.ffmpegProcess) {
-      peer.ffmpegProcess.kill("SIGINT");
-      peer.ffmpegProcess = null;
-    }
-
-    // Close MediaSoup transports
-    if (peer.videoTransport && !peer.videoTransport.closed) {
-      await peer.videoTransport.close();
-    }
-    if (peer.audioTransport && !peer.audioTransport.closed) {
-      await peer.audioTransport.close();
-    }
-
-    // Clean up activeProcesses map
-    if (peer.videoPort && activeProcesses.has(peer.videoPort)) {
-      activeProcesses.delete(peer.videoPort);
-    }
-
-    console.log(`🧹 Cleaned up peer with videoPort: ${peer.videoPort}`);
-  } catch (err) {
-    console.error("Error cleaning up peer:", err);
-  }
 }
 
 export function registerSocketEvents(io: Server, socket: Socket) {
   console.log(
     `⚡ Connected: ${socket.id} from ${socket.handshake.headers["user-agent"]}`
   );
+  console.log(`Total connected clients: ${io.engine.clientsCount}`);
 
   // Handle disconnection
   socket.on("disconnect", async () => {
@@ -79,16 +36,10 @@ export function registerSocketEvents(io: Server, socket: Socket) {
     const peer = room?.peers?.get(socket.id);
 
     if (peer) {
-      await destroyPeer(peer, DEFAULT_ROOM);
-
       // Cleanup streaming resources
-      ["Video", "Audio"].forEach((kind) => {
-        const consumer = peer[`plain${kind}Consumer`];
-        const transport = peer[`plain${kind}Transport`];
-
-        if (consumer) consumer.close();
-        if (transport) transport.close();
-      });
+      if (room.ffmpegProcess && !room.ffmpegProcess.killed) {
+        await stopFFmpeg(DEFAULT_ROOM);
+      }
 
       // Cleanup producers and consumers
       if (peer.producers) {
@@ -106,24 +57,7 @@ export function registerSocketEvents(io: Server, socket: Socket) {
           }
         });
       }
-
       room.peers.delete(socket.id);
-
-      // Check if we need to restart streaming with remaining peers
-      const remainingPeers = Array.from(room.peers.values()).filter(
-        (p: any) => p.videoConsumer
-      );
-
-      if (remainingPeers.length >= 2) {
-        // Restart streaming with remaining peers
-      } else {
-        // Stop streaming if less than 2 peers
-        if (room.streamingState.ffmpegProcess) {
-          room.streamingState.ffmpegProcess.kill("SIGINT");
-          room.streamingState.ffmpegProcess = null;
-          room.streamingState.isStreaming = false;
-        }
-      }
 
       console.log(`Socket disconnected and cleaned up: ${socket.id}`);
     }
@@ -138,32 +72,37 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       room.router = await createRouter();
     }
 
+    const existingProducers = [];
+    for (const [peerSocketId, p] of room.peers) {
+      if (peerSocketId !== socket.id && p.producers) {
+        for (const [kind, prod] of Object.entries(p.producers)) {
+          const producer = prod as { id: string };
+          existingProducers.push({
+            producerId: producer.id,
+            socketId: peerSocketId,
+            kind,
+          });
+        }
+      }
+    }
+
     const existingUser = room.peers.get(socket.id);
     if (existingUser) {
       console.log("User already exists, handling reconnection");
       return callback({
-        sendTransportOptions: existingUser.sendTransport
-          ? {
-              id: existingUser.sendTransport.id,
-              iceParameters: existingUser.sendTransport.iceParameters,
-              iceCandidates: existingUser.sendTransport.iceCandidates,
-              dtlsParameters: existingUser.sendTransport.dtlsParameters,
-            }
-          : null,
-        recvTransportOptions: existingUser.recvTransport
-          ? {
-              id: existingUser.recvTransport.id,
-              iceParameters: existingUser.recvTransport.iceParameters,
-              iceCandidates: existingUser.recvTransport.iceCandidates,
-              dtlsParameters: existingUser.recvTransport.dtlsParameters,
-            }
-          : null,
+        sendTransportOptions: extractTransportOptions(
+          existingUser.sendTransport
+        ),
+        recvTransportOptions: extractTransportOptions(
+          existingUser.recvTransport
+        ),
         rtpCapabilities: room.router.rtpCapabilities,
         peerIds: Array.from(room.peers.keys()),
-        existingProducers: [],
+        existingProducers: existingProducers,
       });
     }
 
+    // Join room
     socket.join(roomId);
 
     const sendTransportOptions = await createWebRtcTransport(room.router);
@@ -183,20 +122,6 @@ export function registerSocketEvents(io: Server, socket: Socket) {
 
     room.peers.set(socket.id, peer);
 
-    const existingProducers = [];
-    for (const [peerSocketId, p] of room.peers) {
-      if (peerSocketId !== socket.id && p.producers) {
-        for (const [kind, prod] of Object.entries(p.producers)) {
-          const producer = prod as { id: string };
-          existingProducers.push({
-            producerId: producer.id,
-            socketId: peerSocketId,
-            kind,
-          });
-        }
-      }
-    }
-
     callback({
       sendTransportOptions: sendTransportOptions.transportOptions,
       recvTransportOptions: recvTransportOptions.transportOptions,
@@ -205,6 +130,42 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       existingProducers: existingProducers,
     });
   });
+
+  socket.on(
+    "connect-transport",
+    async (
+      { transportId, dtlsParameters, roomId = DEFAULT_ROOM },
+      callback
+    ) => {
+      const room = rooms.get(roomId);
+      if (!room) return callback({ error: "Room not found" });
+
+      const peer = room.peers.get(socket.id);
+      if (!peer) return callback({ error: "Peer not found" });
+
+      let transport: any;
+      if (peer.sendTransport.id === transportId) {
+        transport = peer.sendTransport;
+      } else if (peer.recvTransport.id === transportId) {
+        transport = peer.recvTransport;
+      } else {
+        return callback({ error: "Transport not found" });
+      }
+
+      if (transport.__connected) {
+        return callback({ error: "Transport already connected" });
+      }
+
+      try {
+        await transport.connect({ dtlsParameters });
+        transport.__connected = true;
+        callback({ connected: true });
+      } catch (err) {
+        console.error("❌ Failed to connect transport:", err);
+        callback({ error: "Failed to connect transport" });
+      }
+    }
+  );
 
   socket.on("produce", async (data, callback) => {
     try {
@@ -223,7 +184,7 @@ export function registerSocketEvents(io: Server, socket: Socket) {
       const producer = await transport.produce({
         kind,
         rtpParameters,
-        appData: { userId: "userId" },
+        // appData: { userId: "userId" },
         keyFrameRequestDelay: 1000,
       });
 
@@ -251,7 +212,6 @@ export function registerSocketEvents(io: Server, socket: Socket) {
     }
   });
 
-  // ... rest of the socket handlers remain the same
   socket.on(
     "consume",
     async ({ roomId, producerId, rtpCapabilities }, callback) => {
@@ -296,39 +256,6 @@ export function registerSocketEvents(io: Server, socket: Socket) {
     }
   );
 
-  socket.on(
-    "connect-transport",
-    async ({ transportId, dtlsParameters }, callback) => {
-      const room = rooms.get(DEFAULT_ROOM);
-      if (!room) return callback({ error: "Room not found" });
-
-      const peer = room.peers.get(socket.id);
-      if (!peer) return callback({ error: "Peer not found" });
-
-      let transport: any;
-      if (peer.sendTransport.id === transportId) {
-        transport = peer.sendTransport;
-      } else if (peer.recvTransport.id === transportId) {
-        transport = peer.recvTransport;
-      } else {
-        return callback({ error: "Transport not found" });
-      }
-
-      if (transport.__connected) {
-        return callback({ error: "Transport already connected" });
-      }
-
-      try {
-        await transport.connect({ dtlsParameters });
-        transport.__connected = true;
-        callback({ connected: true });
-      } catch (err) {
-        console.error("❌ Failed to connect transport:", err);
-        callback({ error: "Failed to connect transport" });
-      }
-    }
-  );
-
   socket.on("consumer-resume", async ({ consumerId }, callback) => {
     const room = rooms.get(DEFAULT_ROOM);
     if (!room) return callback({ error: "Room not found" });
@@ -364,17 +291,42 @@ export function registerSocketEvents(io: Server, socket: Socket) {
         videoProducerB: validPeers[1].producers.video,
       };
 
-      const hlsProcess = await startHLSStreaming(
+      const ffmpegProcess = await startHLSStreaming(
         transports,
         producers,
         room.router,
         peerId
       );
 
-      room.hlsProcess = hlsProcess;
-      callback({ started: true });
+      room.ffmpegProcess = ffmpegProcess;
+      io.to(roomId).emit("live-started");
     } else {
       callback({ error: "More than enough peers" });
     }
+  });
+
+  socket.on("leave-stream", async () => {
+    const room = rooms.get(DEFAULT_ROOM);
+    if (!room) return;
+    const peer = room.peers.get(socket.id);
+    if (!peer) return;
+
+    peer.sendTransport.close();
+    peer.recvTransport.close();
+    if (room.ffmpegProcess && !room.ffmpegProcess.killed) {
+      await stopFFmpeg(DEFAULT_ROOM);
+    }
+
+    for (const consumer of peer.consumers.values()) {
+      await consumer.close();
+    }
+    peer.consumers.clear();
+
+    for (const producer of peer.producers.values()) {
+      await producer.close();
+    }
+    peer.producers.clear();
+
+    room.peers.delete(socket.id);
   });
 }

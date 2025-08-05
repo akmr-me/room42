@@ -94,13 +94,13 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
       return newDevice;
     } catch (err) {
       console.error("Error creating device:", err);
-      throw new Error(`Failed to create device: ${err.message}`);
+      throw new Error(`Failed to create device: ${(err as Error).message}`);
     }
   }, []);
 
   const createSendTransport = useCallback(
     (device: mediasoupClient.Device, options: TransportOptions) => {
-      console.log("option", options);
+      console.log("createSendTransport option", options);
       try {
         const newSendTransport = device.createSendTransport(options);
 
@@ -116,7 +116,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
                   roomId,
                   peerId: socket.id,
                 },
-                (response) => {
+                (response: { error?: string }) => {
                   if (response?.error) {
                     console.error(
                       "❌ Failed to connect transport:",
@@ -131,7 +131,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
               console.log("Send transport connected");
             } catch (err) {
               console.error("Error connecting send transport:", err);
-              errback(err);
+              errback(err as Error);
             }
           }
         );
@@ -158,7 +158,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
                   roomId,
                   peerId: socket.id,
                 },
-                (response) => {
+                (response: { id?: string; error?: string }) => {
                   if (response && response.error) {
                     console.error("Error in produce response:", response.error);
                     errback(new Error(response.error));
@@ -176,7 +176,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
               );
             } catch (err) {
               console.error("Error in produce event:", err);
-              errback(err);
+              errback(err as Error);
             }
           }
         );
@@ -188,7 +188,9 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
         return newSendTransport;
       } catch (err) {
         console.error("Error creating send transport:", err);
-        throw new Error(`Failed to create send transport: ${err.message}`);
+        throw new Error(
+          `Failed to create send transport: ${(err as Error).message}`
+        );
       }
     },
     [socket, roomId]
@@ -212,10 +214,10 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
                   roomId,
                   peerId: socket.id,
                 },
-                (response) => {
+                (response: { error?: string }) => {
                   if (response?.error) {
                     console.error(
-                      "❌ Failed to connect transport:",
+                      "❌ Failed to connect receive transport:",
                       response.error
                     );
                   } else {
@@ -227,7 +229,7 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
               console.log("Receive transport connected");
             } catch (err) {
               console.error("Error connecting receive transport:", err);
-              errback(err);
+              errback(err as Error);
             }
           }
         );
@@ -246,7 +248,9 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
         return newRecvTransport;
       } catch (err) {
         console.error("Error creating receive transport:", err);
-        throw new Error(`Failed to create receive transport: ${err.message}`);
+        throw new Error(
+          `Failed to create receive transport: ${(err as Error).message}`
+        );
       }
     },
     [socket, roomId]
@@ -260,17 +264,17 @@ export default function PeerProvider({ children }: PropsWithChildren<object>) {
       console.log("Socket connected successfully");
     };
 
-    const handleSocketDisconnect = (reason) => {
+    const handleSocketDisconnect = (reason: string) => {
       console.log("Socket disconnected:", reason);
       // Clean up resources on socket disconnect
       cleanup();
     };
 
-    const handleSocketError = (error) => {
+    const handleSocketError = (error: Error) => {
       console.error("Socket error:", error);
     };
 
-    const handleConnectError = (error) => {
+    const handleConnectError = (error: Error) => {
       console.error("Socket connection error:", error);
     };
 
