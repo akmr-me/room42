@@ -2,7 +2,9 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Hls from "hls.js";
 
-const HLS_STREAM_URL = "http://localhost:8000/hls/combination/stream.m3u8";
+const HLS_STREAM_URL = `${
+  process.env.NEXT_PUBLIC_HLS_BASE_URL || "http://localhost:8000"
+}/hls/combination/stream.m3u8`;
 
 interface HLSVideoPlayerProps {
   streamUrl: string;
