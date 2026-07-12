@@ -39,8 +39,8 @@ async function createWorker() {
   worker = await mediasoupCreateWorker({
     logLevel: "warn",
     logTags: ["info", "ice", "dtls", "rtp", "srtp", "rtcp"],
-    rtcMinPort: 40000,
-    rtcMaxPort: 49999,
+    rtcMinPort: Number(process.env.RTC_MIN_PORT) || 40000,
+    rtcMaxPort: Number(process.env.RTC_MAX_PORT) || 49999,
   });
   worker.on("died", () => {
     console.log("mediasoup worker died, exiting in 2 seconds...");

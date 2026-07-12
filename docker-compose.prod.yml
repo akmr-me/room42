@@ -6,19 +6,27 @@ services:
       context: ./server
       dockerfile: Dockerfile
     restart: unless-stopped
+    # Host networking on purpose, not a bridge + published port range.
+    # mediasoup needs a wide UDP range (RTC_MIN_PORT-RTC_MAX_PORT) reachable
+    # for WebRTC media. Docker's normal `ports:` publishing spawns one
+    # docker-proxy process PER PORT (v4 and v6 each) — for a 10k-port range
+    # that's ~20k processes, which pegged this host's memory with no swap
+    # and took Formly down during a real deploy attempt. Host networking is
+    # mediasoup's own documented recommendation for this exact problem: the
+    # container binds ports directly on the host, no per-port proxy at all.
+    # Trade-off: PORT (the HTTP/signaling port) is now reachable directly on
+    # the host's public IP, not just via nginx — same as any process you'd
+    # run outside Docker. Restrict it at the firewall if you want nginx-only
+    # access to it.
+    network_mode: host
     env_file:
       - ${APP_ENV_FILE:-.env.production}
     environment:
       NODE_ENV: production
-      PORT: 8000
-    ports:
-      - "${SERVER_HOST:-127.0.0.1}:${SERVER_PORT:-8000}:8000"
-      # mediasoup WebRTC media (RTP/RTCP/ICE/DTLS) — must be reachable
-      # directly from the internet, not proxied through nginx. Published on
-      # all interfaces on purpose; narrowing this needs a host firewall rule.
-      - "${RTC_MIN_PORT:-40000}-${RTC_MAX_PORT:-49999}:${RTC_MIN_PORT:-40000}-${RTC_MAX_PORT:-49999}/udp"
-    networks:
-      - room42
+      # SERVER_PORT picks the actual host port since there's no publish
+      # mapping to remap it under host networking — must not collide with
+      # anything else already bound on this host.
+      PORT: ${SERVER_PORT:-8000}
 
   client:
     build:
@@ -36,8 +44,3 @@ services:
       - "${CLIENT_HOST:-127.0.0.1}:${CLIENT_PORT:-3000}:3000"
     depends_on:
       - server
-    networks:
-      - room42
-
-networks:
-  room42:
