@@ -12,12 +12,14 @@ const mediaCodec: RtpCodecCapability[] = [
   {
     kind: "audio",
     mimeType: "audio/opus",
+    preferredPayloadType: 111,
     clockRate: 48000,
     channels: 2,
   },
   {
     kind: "video",
     mimeType: "video/VP8",
+    preferredPayloadType: 96,
     clockRate: 90000,
     parameters: {
       "x-google-start-bitrate": 1000,
@@ -26,6 +28,7 @@ const mediaCodec: RtpCodecCapability[] = [
   {
     kind: "video",
     mimeType: "video/H264",
+    preferredPayloadType: 97,
     clockRate: 90000,
     parameters: {
       "packetization-mode": 1,
@@ -39,8 +42,8 @@ async function createWorker() {
   worker = await mediasoupCreateWorker({
     logLevel: "warn",
     logTags: ["info", "ice", "dtls", "rtp", "srtp", "rtcp"],
-    rtcMinPort: 40000,
-    rtcMaxPort: 49999,
+    rtcMinPort: Number(process.env.RTC_MIN_PORT) || 40000,
+    rtcMaxPort: Number(process.env.RTC_MAX_PORT) || 49999,
   });
   worker.on("died", () => {
     console.log("mediasoup worker died, exiting in 2 seconds...");
@@ -60,7 +63,9 @@ async function createRouter() {
 async function createWebRtcTransport(router: Router) {
   try {
     const transport = await router.createWebRtcTransport({
-      listenIps: [{ ip: "0.0.0.0", announcedIp: "127.0.0.1" }],
+      listenIps: [
+        { ip: "0.0.0.0", announcedIp: process.env.ANNOUNCED_IP || "127.0.0.1" },
+      ],
       enableUdp: true,
       enableTcp: true,
       preferUdp: true,
